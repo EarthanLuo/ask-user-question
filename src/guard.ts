@@ -4,5 +4,5 @@ export function isChildProcess(env: Record<string, string | undefined> = process
 
 /** User dialogs belong to the visible main TUI session only. */
 export function canAskUser(ctx: { mode?: string; hasUI?: boolean } | undefined): boolean {
-	return ctx?.mode === "tui" && ctx.hasUI === true;
+	return !isChildProcess() && ctx?.mode === "tui" && ctx.hasUI === true;
 }

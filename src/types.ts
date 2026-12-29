@@ -11,41 +11,31 @@ export interface NormalizedQuestion {
 	allowOther: boolean;
 }
 
-export interface AnswerEntry {
-	header: string;
-	question: string;
-	/** Selected option labels plus any custom answer, in display order. */
-	values: string[];
-	/** 1-based option indices that were selected (custom answers excluded). */
-	optionIndices: number[];
-	wasCustom: boolean;
-}
-
-export interface AskUserQuestionDetails {
-	questions: NormalizedQuestion[];
-	answers: AnswerEntry[];
-	cancelled: boolean;
-	chat?: boolean;
-	note?: string;
-	error?: string;
-}
-
+/** Local draft: zero-based indices. Never returned to Pi. */
 export interface SelectionState {
 	selected: Set<number>;
 	customText: string | null;
 }
 
-export interface DialogOutcome {
-	answers: AnswerEntry[];
-	cancelled: boolean;
-	chat?: boolean;
-	note?: string;
+export interface AnswerEntry {
+	header: string;
+	question: string;
+	/** Labels in display order, followed by the custom answer if present. */
+	values: string[];
+	/** One-based option indices; never includes Other. */
+	optionIndices: number[];
+	wasCustom: boolean;
 }
 
-export interface QuestionInput {
-	question?: string;
-	header?: string;
-	multiSelect?: boolean;
-	options?: Array<{ label?: string; description?: string }>;
-	allowOther?: boolean;
-}
+export type DialogOutcome =
+	| { outcome: "submitted"; answers: AnswerEntry[]; note?: string }
+	| { outcome: "cancelled"; reason?: "aborted" }
+	| { outcome: "chat" };
+
+/** The legacy flags are derived here, never used to drive the dialog. */
+export type AskUserQuestionDetails = { questions: readonly NormalizedQuestion[] } & (
+	| { outcome: "submitted"; cancelled: false; answers: AnswerEntry[]; note?: string }
+	| { outcome: "cancelled"; cancelled: true; answers: []; reason?: "aborted" }
+	| { outcome: "chat"; cancelled: true; answers: []; chat: true }
+	| { outcome: "error"; cancelled: false; answers: []; error: string }
+);

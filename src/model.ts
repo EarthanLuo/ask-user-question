@@ -1,57 +1,85 @@
-import type { AnswerEntry, NormalizedQuestion, QuestionInput, SelectionState } from "./types.ts";
+import type { AnswerEntry, AskOption, NormalizedQuestion, SelectionState } from "./types.ts";
 
-export const MAX_QUESTIONS = 4;
-export const MAX_OPTIONS = 8;
-export const MAX_QUESTION_CHARS = 500;
-export const MAX_OPTION_LABEL_CHARS = 100;
-export const MAX_DESCRIPTION_CHARS = 500;
-export const MAX_HEADER_CHARS = 20;
+/** Shared by the provider declaration, runtime validation, editor and historical views. */
+export const limits = {
+	questions: 4, options: 8, question: 500, header: 20, label: 100, description: 500, freeText: 2000,
+} as const;
 
-function sanitizeText(value: string): string {
-	return value.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+export function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function clip(value: string, max: number, field: string): string {
-	if (value.length > max) throw new Error(`${field} exceeds ${max} characters.`);
-	return value;
+/** JSON Schema maxLength counts Unicode code points, not UTF-16 code units. */
+export function exceeds(text: string, max: number): boolean {
+	return text.length > max && (text.length > 2 * max || Array.from(text).length > max);
 }
 
-export function normalizeQuestions(raw: unknown): { questions?: NormalizedQuestion[]; error?: string } {
-	if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_QUESTIONS) {
-		return { error: `AskUserQuestion requires between 1 and ${MAX_QUESTIONS} questions.` };
+function visibleText(text: string): string {
+	// Keep joiners in real text (including emoji), but reject invisible-only input.
+	return text.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim() ? text : "";
+}
+
+export function cleanText(text: string): string {
+	return visibleText(text.replace(/[\u00ad\u200b\u2060\ufeff]/gu, "").replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim());
+}
+
+/** Preserve intentional line breaks and spacing in the operator's text. */
+export function cleanDraft(text: string): string {
+	return visibleText(text.replace(/\r\n?/g, "\n").replace(/[\p{Cc}\p{Bidi_Control}]/gu, c => c === "\n" ? c : " ").trim());
+}
+
+type Validation = { questions: NormalizedQuestion[]; error?: never } | { error: string; questions?: never };
+
+export function normalizeParams(params: unknown): Validation {
+	if (!isRecord(params) || Object.keys(params).some(key => key !== "questions")) {
+		return { error: "Expected an object with a questions array." };
+	}
+	return normalizeQuestions(params.questions);
+}
+
+export function normalizeQuestions(raw: unknown): Validation {
+	if (!Array.isArray(raw) || raw.length < 1 || raw.length > limits.questions) {
+		return { error: `AskUserQuestion requires between 1 and ${limits.questions} questions.` };
 	}
 	const questions: NormalizedQuestion[] = [];
-	for (let index = 0; index < raw.length; index++) {
-		const item = raw[index] as QuestionInput | undefined;
-		if (!item || typeof item !== "object") return { error: `Question ${index + 1} is invalid.` };
-		const header = sanitizeText(typeof item.header === "string" ? item.header : "").slice(0, MAX_HEADER_CHARS) || `Q${index + 1}`;
-		const questionText = sanitizeText(typeof item.question === "string" ? item.question : "");
-		if (!questionText) return { error: `Question ${index + 1} is missing question text.` };
-		if (questionText.length > MAX_QUESTION_CHARS) return { error: `Question ${index + 1} (${header}) exceeds ${MAX_QUESTION_CHARS} characters.` };
-		const rawOptions = Array.isArray(item.options) ? item.options : [];
-		if (rawOptions.length < 1 || rawOptions.length > MAX_OPTIONS) {
-			return { error: `Question ${index + 1} (${header}) must have between 1 and ${MAX_OPTIONS} options.` };
+	for (const [index, item] of raw.entries()) {
+		const name = `Question ${index + 1}`;
+		if (!isRecord(item) || Object.keys(item).some(key => !["question", "header", "options", "multiSelect", "allowOther"].includes(key))) {
+			return { error: `${name} has an invalid shape.` };
+		}
+		if (typeof item.question !== "string") return { error: `${name} is missing question text.` };
+		if (exceeds(item.question, limits.question)) return { error: `${name} exceeds ${limits.question} characters.` };
+		const question = cleanText(item.question);
+		if (!question) return { error: `${name} is missing question text.` };
+		if (item.header !== undefined && typeof item.header !== "string") return { error: `${name} header must be text.` };
+		if (exceeds(item.header ?? "", limits.header)) return { error: `${name} header exceeds ${limits.header} characters.` };
+		const header = cleanText(item.header ?? "") || `Q${index + 1}`;
+		for (const flag of ["multiSelect", "allowOther"]) {
+			if (item[flag] !== undefined && typeof item[flag] !== "boolean") return { error: `${name} ${flag} must be a boolean.` };
+		}
+		if (!Array.isArray(item.options) || item.options.length < 1 || item.options.length > limits.options) {
+			return { error: `${name} must have between 1 and ${limits.options} options.` };
 		}
 		const seen = new Set<string>();
-		const options = [];
-		for (const rawOption of rawOptions) {
-			const label = sanitizeText(typeof rawOption?.label === "string" ? rawOption.label : "");
-			if (!label) return { error: `Question ${index + 1} (${header}) has an option with an empty label.` };
-			if (label.length > MAX_OPTION_LABEL_CHARS) return { error: `Question ${index + 1} (${header}) has an option label over ${MAX_OPTION_LABEL_CHARS} characters.` };
-			const key = label.toLowerCase();
-			if (seen.has(key)) return { error: `Question ${index + 1} (${header}) has duplicate option label "${label}".` };
+		const options: AskOption[] = [];
+		for (const option of item.options) {
+			if (!isRecord(option) || typeof option.label !== "string") return { error: `${name} needs an option label.` };
+			if (exceeds(option.label, limits.label)) return { error: `${name} has an option label over ${limits.label} characters.` };
+			const label = cleanText(option.label);
+			if (!label) return { error: `${name} has an option with an empty label.` };
+			const key = label.replace(/\p{Default_Ignorable_Code_Point}/gu, "").normalize("NFC").toLowerCase();
+			if (seen.has(key)) return { error: `${name} has a duplicate option label.` };
 			seen.add(key);
-			const description = sanitizeText(typeof rawOption?.description === "string" ? rawOption.description : "");
-			if (description.length > MAX_DESCRIPTION_CHARS) return { error: `Question ${index + 1} (${header}) has an option description over ${MAX_DESCRIPTION_CHARS} characters.` };
+			if (option.description !== undefined && typeof option.description !== "string") {
+				return { error: `${name} option descriptions must be text.` };
+			}
+			if (exceeds(option.description ?? "", limits.description)) {
+				return { error: `${name} has an option description over ${limits.description} characters.` };
+			}
+			const description = cleanText(option.description ?? "");
 			options.push(description ? { label, description } : { label });
 		}
-		questions.push({
-			question: questionText,
-			header,
-			options,
-			multiSelect: item.multiSelect === true,
-			allowOther: item.allowOther !== false,
-		});
+		questions.push({ question, header, options, multiSelect: item.multiSelect === true, allowOther: item.allowOther !== false });
 	}
 	return { questions };
 }
@@ -61,64 +89,37 @@ export function createSelectionStates(questions: readonly NormalizedQuestion[]):
 }
 
 export function hasAnswer(state: SelectionState): boolean {
-	return state.selected.size > 0 || (state.customText !== null && state.customText.trim().length > 0);
-}
-
-export function allAnswered(states: readonly SelectionState[]): boolean {
-	return states.every(hasAnswer);
+	return state.selected.size > 0 || Boolean(state.customText?.trim());
 }
 
 export function firstUnanswered(states: readonly SelectionState[]): number {
-	return states.findIndex((state) => !hasAnswer(state));
+	return states.findIndex(state => !hasAnswer(state));
+}
+
+export function allAnswered(states: readonly SelectionState[]): boolean {
+	return firstUnanswered(states) === -1;
+}
+
+function answerFor(question: NormalizedQuestion, state: SelectionState): AnswerEntry {
+	const optionIndices = question.options.flatMap((_, index) => state.selected.has(index) ? [index + 1] : []);
+	const values = optionIndices.map(index => question.options[index - 1]!.label);
+	const custom = state.customText?.trim();
+	if (custom) values.push(custom);
+	return { header: question.header, question: question.question, values, optionIndices, wasCustom: Boolean(custom) };
 }
 
 export function selectedValues(question: NormalizedQuestion, state: SelectionState): string[] {
-	const values: string[] = [];
-	for (let index = 0; index < question.options.length; index++) {
-		if (state.selected.has(index)) values.push(question.options[index]!.label);
-	}
-	const custom = state.customText?.trim();
-	if (custom) values.push(custom);
-	return values;
+	return answerFor(question, state).values;
 }
 
-export function buildAnswers(questions: readonly NormalizedQuestion[], states: readonly SelectionState[], onlyAnswered = true): AnswerEntry[] {
-	const answers: AnswerEntry[] = [];
-	for (let qi = 0; qi < questions.length; qi++) {
-		const question = questions[qi]!;
-		const state = states[qi]!;
-		if (onlyAnswered && !hasAnswer(state)) continue;
-		const values: string[] = [];
-		const optionIndices: number[] = [];
-		for (let oi = 0; oi < question.options.length; oi++) {
-			if (state.selected.has(oi)) {
-				values.push(question.options[oi]!.label);
-				optionIndices.push(oi + 1);
-			}
-		}
-		let wasCustom = false;
-		const custom = state.customText?.trim();
-		if (custom) {
-			values.push(custom);
-			wasCustom = true;
-		}
-		answers.push({
-			header: question.header,
-			question: question.question,
-			values,
-			optionIndices,
-			wasCustom,
-		});
-	}
-	return answers;
+export function buildAnswers(questions: readonly NormalizedQuestion[], states: readonly SelectionState[]): AnswerEntry[] {
+	if (states.length !== questions.length || !allAnswered(states)) throw new Error("Incomplete submission.");
+	return questions.map((question, index) => answerFor(question, states[index]!));
 }
 
 export function initialOptionIndex(question: NormalizedQuestion, state: SelectionState): number {
 	if (question.multiSelect) return 0;
-	const selected = Array.from(state.selected)[0];
-	if (selected !== undefined) return selected;
-	if (question.allowOther && state.customText) return question.options.length;
-	return 0;
+	return state.selected.values().next().value ?? (question.allowOther && state.customText ? question.options.length : 0);
 }
 
 export function formatAnswers(answers: readonly AnswerEntry[], note?: string): string {

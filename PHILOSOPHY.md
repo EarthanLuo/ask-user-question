@@ -1,57 +1,39 @@
-# Design Philosophy
+# Design philosophy
 
-> **A fast, keyboard-first decision dialog that turns ambiguity into a small set of clear choices; the model asks, the user answers, and nothing is invented in between.**
+**The model poses a decision. The operator owns the answer. A draft is not an answer.**
 
-## Core principles
+## 1. Ask only for decisions
 
-### 1. Ask only what needs a human decision
+Use the tool for genuine trade-offs, preferences and missing requirements. A short label names the choice; a description explains its consequences. An option marked “Recommended” has no special authority. There is no workflow engine, confirmation service, settings menu or extra command.
 
-The tool exists for decisions the model should not guess: requirements clarification, meaningful trade-offs and explicit user preferences.
+## 2. One invocation owns its draft
 
-- Keep questions short and concrete.
-- Prefer 1–4 questions with 1–8 clear options.
-- Descriptions explain consequences, not restate labels.
-- The UI never answers on the user's behalf and never auto-submits an empty required answer.
+Questions are normalized once at execution. Each dialog starts empty. It owns its selections, optional note and current page. A fresh Pi editor owns only the current unsaved buffer, including undo and paste state. Esc inside the editor discards that buffer, not the previous answer. Nothing is reconstructed from history, switched across branches or resumed after reload.
 
-### 2. One normalized model drives everything
+## 3. One transition for every decision
 
-Question validation, selection state, answer building, rendering and result formatting share the same data model.
+Keyboard actions become semantic actions before they change the draft. Selection, review, replacement, validation and exit rules belong to a pure transition. The UI and result builder share the same ordering of option labels and custom text. A cursor is not a selection. The renderer must never commit a change.
 
-- Normalize input once: trim text, sanitize control characters, bound lengths and reject duplicates.
-- Keep selection and editor state in a small deterministic state machine.
-- Rendering is a pure projection of that state; no duplicated answer logic between UI and tool result.
+## 4. Only the visible operator can answer
 
-### 3. Keyboard-first and explicit
+Expose one sequential, model-only tool. Do not register it in a flagged child process. Check the child flag, TUI mode and UI availability again when called. No nested tool or hidden worker should summon a decision dialog. These checks are not an OS sandbox: other trusted extensions run in the same process.
 
-Every action is reachable without a mouse and has an unambiguous outcome.
+## 5. Keep the shortest explicit path
 
-- `↑/↓` (and `j/k`) navigate; `Space` toggles multi-select; `Enter` confirms.
-- `Tab`/`Shift+Tab` move between questions and the review tab.
-- `Esc` cancels; `Other` opens free text; `Chat about this` escapes to conversation.
-- Multi-question flows review answers before submit; submitting with gaps jumps to the first unanswered question.
-- Every dialog advertises its keys in one compact hint line.
+A single question needs one explicit confirmation, not a second review screen. Multi-select requires at least one choice and never selects the focused option implicitly. Multiple questions use one review with editable answers, visible gaps and an optional note. A missing answer takes the operator to the gap. No automatic submission or invented default.
 
-### 4. Small, bounded, fail-closed
+## 6. Prefer privacy to historical replay
 
-- Questions: 1–4. Options per question: 1–8.
-- Empty questions, empty labels, duplicate labels and oversized text fail validation before the dialog opens.
-- The tool returns structured `details` for every outcome: answers, cancelled, chat, note or error.
-- Cancellation and "chat about this" are explicit outcomes, not blank answers.
+Treat Pi's `details` as durable, even when collapsed. Only submission may carry answers or a note. Cancellation and Chat are separate terminal values that cannot hold a partial submission. Never send draft updates, discarded edits, key traces or raw exceptions to Pi. Inspect existing call/result records by ID, not a second log. Simulate on copies of known inputs only; the path through an old dialog is deliberately unknowable.
 
-### 5. UI is restrained and readable
+## 7. Make the outcome visible
 
-Beauty should improve comprehension, not add noise.
+The tool summary, expanded view and model message describe the same outcome. An unavailable dialog is a failure, not a cancellation. An interrupted call is not a user choice. The review shows unanswered questions instead of hiding them. Keep the active tab, focused choice and available keys legible; paginate long content, use terminal column widths and propagate editor focus for IMEs.
 
-- Clear hierarchy: title, progress/tabs, question, options, descriptions, footer hints.
-- One accent color for focus, success for completion, warning for missing input, muted for secondary text.
-- Safe wrapping and truncation at every width; no line ever exceeds the terminal width.
-- Cache rendered lines until state or width changes; update only when state changes.
-- No timers, background work, external storage or hidden global state.
+## 8. Own the lifetime, not the terminal
 
-### 6. Main visible session only
+Use Pi's component, editor, theme and keybinding APIs. Release the dialog's editor, cached lines and abort listener on completion or disposal. Ignore late input. No timers, polling, network calls, disk writes or background jobs in the extension.
 
-A user dialog belongs to the visible operator session, never to an invisible child agent.
+## 9. Prove the negative path
 
-- Require `ctx.mode === "tui"` and a UI-capable context; other modes fail with a clear message.
-- Child/subagent processes do not register or open the dialog.
-- If no dialog can be shown, return an actionable error telling the model to proceed with judgment or ask in plain text.
+For every new exit or input path, verify both what the user sees and what must not escape. Test at the transition, registered tool and real Pi boundaries. Inspect persisted session entries and outgoing synthetic provider requests; a clean-looking screen alone cannot detect a leaked draft. Keep the tool usable and testable without an inspector or any other extension.
